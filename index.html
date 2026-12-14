@@ -884,7 +884,6 @@
         saveState(appState);
         renderAll();
       } catch (err) {
-        reconcileAllListsWithCurrentData();
         renderAll();
       }
     }
@@ -894,10 +893,23 @@
         const resolvedList = getListByIndex(idx);
         const allWords = getListWords(resolvedList);
         const validIds = new Set(allWords.map((w) => w.id));
+        const validGroups = new Set(getGameSlicesForList(resolvedList).flatMap((g) => g.groups));
         const lp = appState.listProgressMap[lst.id];
         if (!lp) return;
 
         lp.masteredIds = Array.from(new Set((lp.masteredIds || []).filter((id) => validIds.has(id))));
+        const nextPriorityMap = {};
+        Object.entries(lp.priorityReviewMap || {}).forEach(([id, dueRound]) => {
+          if (validIds.has(id) && Number.isFinite(Number(dueRound))) {
+            nextPriorityMap[id] = Number(dueRound);
+          }
+        });
+        lp.priorityReviewMap = nextPriorityMap;
+
+        if (lp.selectedGroup !== 'ALL' && !validGroups.has(lp.selectedGroup)) {
+          lp.selectedGroup = 'ALL';
+        }
+
         const games = getGameSlicesForList(resolvedList);
         lp.activeGameIndex = Math.max(0, Math.min(games.length - 1, lp.activeGameIndex || 0));
         const activeGame = games[lp.activeGameIndex] || games[0];
@@ -905,8 +917,9 @@
         const validRoundIds = Array.from(
           new Set((lp.currentRoundWordIds || []).filter((id) => activeGameIdSet.has(id)))
         ).slice(0, WORDS_PER_ROUND);
+        const expectedRoundSize = Math.min(WORDS_PER_ROUND, activeGame ? activeGame.words.length : 0);
 
-        if (validRoundIds.length === 0 && activeGame && activeGame.words.length > 0) {
+        if (validRoundIds.length !== expectedRoundSize && activeGame && activeGame.words.length > 0) {
           lp.currentRoundWordIds = pickRoundWordIds(
             activeGame.words,
             lp.selectedGroup,
@@ -1137,8 +1150,6 @@
         VOCABULARY_LISTS.forEach((lst, idx) => {
           const resolvedList = getListByIndex(idx);
           const allWords = getListWords(resolvedList);
-          const validIds = new Set(allWords.map((w) => w.id));
-          const validGroups = new Set(getGameSlicesForList(resolvedList).flatMap((g) => g.groups));
           const savedItem = parsed.listProgressMap && parsed.listProgressMap[lst.id];
 
           if (!savedItem) {
@@ -1146,39 +1157,35 @@
             return;
           }
 
+          // Preserve all saved IDs prior to async external JSON load so Group 3+ records aren't wiped.
           const masteredIds = Array.isArray(savedItem.masteredIds)
-            ? savedItem.masteredIds.filter((id) => validIds.has(id))
+            ? Array.from(new Set(savedItem.masteredIds.filter((id) => typeof id === 'string' && id.length > 0)))
             : [];
           const rawPriorityMap = savedItem.priorityReviewMap && typeof savedItem.priorityReviewMap === 'object'
             ? savedItem.priorityReviewMap
             : {};
           const priorityReviewMap = {};
           Object.entries(rawPriorityMap).forEach(([id, dueRound]) => {
-            if (validIds.has(id) && Number.isFinite(Number(dueRound))) {
+            if (typeof id === 'string' && id.length > 0 && Number.isFinite(Number(dueRound))) {
               priorityReviewMap[id] = Number(dueRound);
             }
           });
-          const selectedGroup = typeof savedItem.selectedGroup === 'string' && validGroups.has(savedItem.selectedGroup)
+          const selectedGroup = typeof savedItem.selectedGroup === 'string' && savedItem.selectedGroup.length > 0
             ? savedItem.selectedGroup
             : 'ALL';
           const roundNumber = Number.isInteger(savedItem.roundNumber) && savedItem.roundNumber >= 1
             ? savedItem.roundNumber
             : 1;
-          const games = getGameSlicesForList(resolvedList);
-          const gamesCount = games.length;
-          const activeGameIndex = Number.isInteger(savedItem.activeGameIndex) &&
-            savedItem.activeGameIndex >= 0 &&
-            savedItem.activeGameIndex < gamesCount
+          const activeGameIndex = Number.isInteger(savedItem.activeGameIndex) && savedItem.activeGameIndex >= 0
             ? savedItem.activeGameIndex
             : 0;
-          const activeGame = games[activeGameIndex] || games[0];
-          const activeGameIdSet = new Set((activeGame ? activeGame.words : []).map((w) => w.id));
-          const filteredRoundIds = Array.isArray(savedItem.currentRoundWordIds)
-            ? savedItem.currentRoundWordIds.filter((id) => activeGameIdSet.has(id)).slice(0, WORDS_PER_ROUND)
+          const savedRoundIds = Array.isArray(savedItem.currentRoundWordIds)
+            ? Array.from(new Set(savedItem.currentRoundWordIds.filter((id) => typeof id === 'string' && id.length > 0))).slice(0, WORDS_PER_ROUND)
             : [];
-          const expectedRoundSize = Math.min(WORDS_PER_ROUND, activeGame ? activeGame.words.length : 0);
-          const currentRoundWordIds = filteredRoundIds.length === expectedRoundSize && expectedRoundSize > 0
-            ? filteredRoundIds
+          const games = getGameSlicesForList(resolvedList);
+          const activeGame = games[activeGameIndex] || games[0];
+          const currentRoundWordIds = savedRoundIds.length > 0
+            ? savedRoundIds
             : pickRoundWordIds(activeGame ? activeGame.words : allWords, selectedGroup, masteredIds, priorityReviewMap, roundNumber);
           const history = Array.isArray(savedItem.history) ? savedItem.history : [];
 
